@@ -35,6 +35,8 @@ final class ConfigValidator
         $database = $config->flag('DATABASE_ENABLED');
         $sheets = $config->flag('GOOGLE_SHEETS_ENABLED');
         $mail = $config->flag('MAIL_ENABLED');
+        self::oneOf($config, 'MAIL_TRANSPORT', ['smtp', 'mail']);
+        $smtp = $config->text('MAIL_TRANSPORT') === 'smtp';
         $queue = $config->flag('QUEUE_ENABLED');
         $mode = $config->text('STORAGE_MODE');
         $valid = match ($mode) {
@@ -81,15 +83,17 @@ final class ConfigValidator
                 }
             }
         }
-        if ($mail) {
-            self::required($config, ['MAIL_HOST', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_FROM_ADDRESS']);
+        if ($mail && $smtp) {
+            self::required($config, ['MAIL_HOST', 'MAIL_USERNAME', 'MAIL_PASSWORD']);
             self::oneOf($config, 'MAIL_ENCRYPTION', ['tls', 'ssl']);
             if (filter_var($config->text('MAIL_HOST'), FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false) {
                 throw new ConfigurationException('MAIL_HOST inválido.');
             }
+        }
+        if ($mail) {
             self::addresses([$config->text('MAIL_FROM_ADDRESS'), ...$config->list('MAIL_TO_ADDRESS')]);
             if ($config->list('MAIL_TO_ADDRESS') === [] || preg_match('/[\r\n]/', $config->text('MAIL_FROM_NAME'))) {
-                throw new ConfigurationException('Configuración de direcciones SMTP incompleta.');
+                throw new ConfigurationException('Configuración de direcciones de correo incompleta.');
             }
             self::addresses([...$config->list('MAIL_CC'), ...$config->list('MAIL_BCC')]);
         }
@@ -97,7 +101,9 @@ final class ConfigValidator
             $config->flag('MAIL_CONFIRMATION_ENABLED')
             && (!$mail || !$config->flag('TURNSTILE_ENABLED') || !$config->flag('RATE_LIMIT_ENABLED'))
         ) {
-            throw new ConfigurationException('Las confirmaciones requieren SMTP, Turnstile y rate limiting.');
+            throw new ConfigurationException(
+                'Las confirmaciones requieren correo habilitado, Turnstile y limitación de solicitudes.'
+            );
         }
         $url = $config->text('GOOGLE_SCRIPT_URL');
         if (
@@ -128,7 +134,7 @@ final class ConfigValidator
             $config->flag($key);
         }
         foreach (
-            ['DB_PORT', 'MAIL_PORT', 'RATE_LIMIT_MAX_REQUESTS', 'RATE_LIMIT_WINDOW_SECONDS',
+            ['DB_PORT', 'RATE_LIMIT_MAX_REQUESTS', 'RATE_LIMIT_WINDOW_SECONDS',
             'RATE_LIMIT_INSTALLATION_MAX', 'RATE_LIMIT_FORM_MAX', 'RATE_LIMIT_IP_MAX', 'CONFIRMATION_MAX_PER_HOUR',
             'LOCAL_RETENTION_DAYS', 'LOG_RETENTION_DAYS', 'QUEUE_RETENTION_DAYS'] as $key
         ) {
@@ -145,8 +151,11 @@ final class ConfigValidator
         ) {
             throw new ConfigurationException('Intervalos de reintento inválidos.');
         }
+        if ($smtp) {
+            $config->integer('MAIL_PORT');
+        }
         $timeout = max(
-            $config->integer('MAIL_TIMEOUT', 1, 60),
+            $smtp ? $config->integer('MAIL_TIMEOUT', 1, 60) : 0,
             $config->integer('GOOGLE_SCRIPT_TIMEOUT', 1, 60),
             $config->integer('TURNSTILE_TIMEOUT', 1, 60)
         );

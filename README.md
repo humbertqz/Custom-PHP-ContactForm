@@ -4,7 +4,7 @@ Módulo para conectar formularios HTML con un sitio PHP. Recibe envíos, los gua
 
 - **Formularios.** Campos configurables, varios formularios por sitio y captura opcional de UTM en un solo campo por envío.
 - **Protección.** Cloudflare Turnstile, honeypot, límites persistentes de envío y validación en el servidor.
-- **Almacenamiento y entregas.** SQLite, MySQL o MariaDB, Google Sheets mediante Apps Script y SMTP con PHPMailer. La cola opcional permite reintentos mediante cron.
+- **Almacenamiento y entregas.** SQLite, MySQL o MariaDB, Google Sheets mediante Apps Script y correo mediante SMTP o la función `mail()` de PHP. La cola opcional permite reintentos mediante cron.
 - **Consulta.** Panel privado de solo lectura con inicio de sesión para los mensajes guardados en SQLite.
 - **Frontend.** JavaScript sin compilación. El sitio define el HTML y el estilo del formulario.
 
@@ -46,7 +46,7 @@ Sirve únicamente los archivos de `public/` y guarda `.env`, las bases SQLite y 
 
 | Tema | Guía |
 | --- | --- |
-| Dominio, SMTP, destinatarios y plantillas | [Configuración](docs/configuration.md) |
+| Dominio, correo, destinatarios y plantillas | [Configuración](docs/configuration.md) |
 | SQLite, MySQL y MariaDB | [Bases de datos](docs/database.md) |
 | Inicio de sesión y consulta de mensajes en SQLite | [Panel de mensajes](docs/sqlite-admin.md) |
 | Hoja privada del cliente y despliegue de Apps Script | [Google Sheets](docs/google-sheets.md) |

@@ -6,11 +6,51 @@ namespace ContactModuleTests;
 
 use ContactModule\DTO\DeliveryStatus;
 use ContactModule\Services\MailService;
+use PHPMailer\PHPMailer\Exception;
 use PHPMailer\PHPMailer\PHPMailer;
 use PHPUnit\Framework\TestCase;
 
 final class MailTest extends TestCase
 {
+    public function testNativeMailSendsNotificationWithConfiguredHeaders(): void
+    {
+        $mock = $this->getMockBuilder(PHPMailer::class)->onlyMethods(['mailSend', 'smtpSend'])->getMock();
+        $mock->expects(self::never())->method('smtpSend');
+        $mock->expects(self::once())->method('mailSend')->willReturn(true);
+        $service = new MailService(Support::config([
+            'MAIL_TRANSPORT' => 'mail', 'MAIL_FROM_ADDRESS' => 'from@example.com',
+            'MAIL_TO_ADDRESS' => 'inbox@example.com', 'MAIL_CC' => 'copy@example.com',
+            'MAIL_BCC' => 'private@example.com',
+        ]), static fn (): PHPMailer => $mock);
+
+        $result = $service->send(Support::submission(), ['name' => 'Contacto'], false);
+
+        self::assertSame(DeliveryStatus::Completed, $result->status);
+        self::assertSame('inbox@example.com', $mock->getToAddresses()[0][0]);
+        $mime = $mock->getSentMIMEMessage();
+        self::assertStringContainsString('<from@example.com>', $mime);
+        self::assertStringContainsString('Reply-To: test@example.com', $mime);
+        self::assertStringContainsString('Cc: copy@example.com', $mime);
+        self::assertStringContainsString('Bcc: private@example.com', $mime);
+        self::assertStringContainsString('Content-Type: multipart/alternative', $mime);
+    }
+
+    public function testNativeMailFailureReturnsRetryableCode(): void
+    {
+        $mock = $this->getMockBuilder(PHPMailer::class)->onlyMethods(['mailSend'])
+            ->setConstructorArgs([true])->getMock();
+        $mock->expects(self::once())->method('mailSend')->willThrowException(new Exception('Mail rejected'));
+        $service = new MailService(Support::config([
+            'MAIL_TRANSPORT' => 'mail', 'MAIL_FROM_ADDRESS' => 'from@example.com',
+        ]), static fn (): PHPMailer => $mock);
+
+        $result = $service->send(Support::submission(), ['name' => 'Contacto'], true);
+
+        self::assertSame(DeliveryStatus::Temporary, $result->status);
+        self::assertSame('MAIL_SEND', $result->code);
+        self::assertSame('test@example.com', $mock->getToAddresses()[0][0]);
+    }
+
     public function testUsesAuthorizedSenderAndEscapesNotification(): void
     {
         if (!class_exists(PHPMailer::class)) {

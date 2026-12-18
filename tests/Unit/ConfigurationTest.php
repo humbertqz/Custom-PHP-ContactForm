@@ -28,6 +28,7 @@ final class ConfigurationTest extends TestCase
         foreach (
             [
             ['STORAGE_MODE' => 'parallel'],
+            ['MAIL_TRANSPORT' => 'unknown'],
             ['DB_PATH' => 'public/contacts.sqlite'],
             ['DB_PATH' => 'storage/../public/data.sqlite'],
             ['APP_URL' => 'https://example.com/path'],
@@ -44,6 +45,20 @@ final class ConfigurationTest extends TestCase
                 self::assertTrue(true);
             }
         }
+    }
+
+    public function testNativeMailNeedsOnlySenderAndRecipient(): void
+    {
+        $values = [
+            'MAIL_ENABLED' => 'true', 'MAIL_TRANSPORT' => 'mail',
+            'MAIL_FROM_ADDRESS' => 'from@example.com', 'MAIL_TO_ADDRESS' => 'inbox@example.com',
+            'MAIL_PORT' => '', 'MAIL_TIMEOUT' => '', 'MAIL_ENCRYPTION' => '',
+        ];
+        ConfigValidator::validate(Support::config($values));
+
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('MAIL_HOST');
+        ConfigValidator::validate(Support::config(array_replace($values, ['MAIL_TRANSPORT' => 'smtp'])));
     }
 
     public function testLoadsEnvironmentOverrides(): void

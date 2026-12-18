@@ -14,14 +14,20 @@ final class HealthCheckService
     public function check(Bootstrap $app, bool $network): array
     {
         $config = $app->config;
+        $nativeMail = $config->text('MAIL_TRANSPORT') === 'mail';
         $result = [
             'ok' => true, 'php' => PHP_VERSION, 'config' => 'valid',
             'private_storage' => is_writable($config->path('storage/logs')) ? 'writable' : 'unavailable',
-            'smtp' => $config->flag('MAIL_ENABLED') ? 'configured' : 'disabled',
+            'smtp' => $config->flag('MAIL_ENABLED') && !$nativeMail ? 'configured' : 'disabled',
             'sheets' => $config->flag('GOOGLE_SHEETS_ENABLED') ? 'configured' : 'disabled',
             'turnstile' => $config->flag('TURNSTILE_ENABLED') ? 'configured' : 'disabled',
         ];
         $result['ok'] = $result['private_storage'] === 'writable';
+        if ($nativeMail) {
+            $result['mail'] = !$config->flag('MAIL_ENABLED') ? 'disabled'
+                : (function_exists('mail') ? 'function_available' : 'unavailable');
+            $result['ok'] = $result['ok'] && $result['mail'] !== 'unavailable';
+        }
         $connections = [
             'database' => [$app->database?->pdo, 'submissions'],
             'queue' => [$app->queue?->pdo, 'deliveries'],
@@ -36,7 +42,7 @@ final class HealthCheckService
                 $result['ok'] = false;
             }
         }
-        if ($app->queue !== null && $result['queue'] === 'ready') {
+        if ($app->queue !== null && ($result['queue'] ?? null) === 'ready') {
             $result['queue_counts'] = array_replace(array_fill_keys([
                 'pending', 'processing', 'retry_scheduled', 'completed', 'failed', 'ambiguous',
             ], 0), $app->queue->counts());
@@ -44,7 +50,7 @@ final class HealthCheckService
         if (!$network) {
             return $result;
         }
-        if ($app->mail !== null) {
+        if ($app->mail !== null && !$nativeMail) {
             $mail = $app->mail->client();
             try {
                 $result['smtp'] = $mail->smtpConnect($mail->SMTPOptions) ? 'authenticated' : 'unavailable';

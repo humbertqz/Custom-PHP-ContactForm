@@ -92,7 +92,9 @@ sqlite3 ~/contact-module/storage/database/contacts.sqlite \
   "SELECT uuid, form_id, created_at FROM submissions WHERE uuid = 'PEGA_AQUI_EL_SUBMISSION_ID';"
 ~~~
 
-## 4. Prueba SMTP si lo necesitas
+## 4. Prueba el correo si lo necesitas
+
+Si tu hosting admite la función `mail()` de PHP, sigue la [configuración de correo](configuration.md#función-mail-de-php). Para SMTP autenticado, usa los ajustes de esta sección.
 
 Una vez confirmado SQLite, cambia estas variables en el mismo `.env`. Usa un remitente autorizado por tu proveedor SMTP y un buzón de destino que controles. Los ejemplos de abajo usan STARTTLS en el puerto 587. Ajusta el puerto y el cifrado a las instrucciones del proveedor.
 

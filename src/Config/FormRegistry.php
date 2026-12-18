@@ -92,7 +92,7 @@ final class FormRegistry
                     !is_array($addresses) || !array_is_list($addresses)
                     || array_filter($addresses, 'is_string') !== $addresses
                 ) {
-                    throw new ConfigurationException('La lista SMTP debe contener direcciones de correo.');
+                    throw new ConfigurationException('La lista debe contener direcciones de correo.');
                 }
                 ConfigValidator::addresses($addresses);
                 if ($key === 'to' && $form['mail'][$key] === []) {

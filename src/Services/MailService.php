@@ -22,6 +22,11 @@ final class MailService implements MailerInterface
     public function client(): PHPMailer
     {
         $mail = $this->factory === null ? new PHPMailer(true) : ($this->factory)();
+        $mail->CharSet = 'UTF-8';
+        if ($this->config->text('MAIL_TRANSPORT') === 'mail') {
+            $mail->isMail();
+            return $mail;
+        }
         $mail->isSMTP();
         $mail->Host = $this->config->text('MAIL_HOST');
         $mail->Port = $this->config->integer('MAIL_PORT');
@@ -34,7 +39,6 @@ final class MailService implements MailerInterface
         $smtp = new TrackingSmtp();
         $smtp->Timelimit = $mail->Timeout;
         $mail->setSMTPInstance($smtp);
-        $mail->CharSet = 'UTF-8';
         $mail->SMTPDebug = 0;
         $mail->SMTPOptions = ['ssl' => [
             'verify_peer' => true, 'verify_peer_name' => true, 'allow_self_signed' => false,
@@ -45,8 +49,9 @@ final class MailService implements MailerInterface
     public function send(Submission $submission, array $form, bool $confirmation): DeliveryResult
     {
         $mail = $this->client();
-        $smtp = $mail->getSMTPInstance();
-        assert($smtp instanceof TrackingSmtp);
+        $smtp = $mail->Mailer === 'smtp' ? $mail->getSMTPInstance() : null;
+        assert($smtp === null || $smtp instanceof TrackingSmtp);
+        $codePrefix = $smtp === null ? 'MAIL' : 'SMTP';
         $email = $submission->field('email');
         $reply = filter_var($email, FILTER_VALIDATE_EMAIL) !== false;
         $settings = $form['mail'] ?? [];
@@ -54,7 +59,7 @@ final class MailService implements MailerInterface
             $mail->setFrom($this->config->text('MAIL_FROM_ADDRESS'), $this->config->text('MAIL_FROM_NAME'));
             if ($confirmation) {
                 if (!$reply) {
-                    return new DeliveryResult(DeliveryStatus::Failed, 'SMTP_RECIPIENT');
+                    return new DeliveryResult(DeliveryStatus::Failed, $codePrefix . '_RECIPIENT');
                 }
                 $mail->addAddress($email);
             } else {
@@ -76,16 +81,19 @@ final class MailService implements MailerInterface
             $domain = substr(strrchr($this->config->text('MAIL_FROM_ADDRESS'), '@') ?: '@localhost', 1);
             $mail->MessageID = '<' . $submission->id . '.' . $kind . '@' . $domain . '>';
         } catch (\Throwable) {
-            return new DeliveryResult(DeliveryStatus::Failed, 'SMTP_CONFIGURATION');
+            return new DeliveryResult(DeliveryStatus::Failed, $codePrefix . '_CONFIGURATION');
         }
         try {
             if ($mail->send()) {
                 return DeliveryResult::completed();
             }
         } catch (\Throwable) {
-            // SMTP transport details and recipient addresses remain private.
+            // Transport details and recipient addresses remain private.
         } finally {
-            $smtp->close();
+            $smtp?->close();
+        }
+        if ($smtp === null) {
+            return new DeliveryResult(DeliveryStatus::Temporary, 'MAIL_SEND');
         }
         $code = $smtp->failureCode;
         $status = match (true) {
