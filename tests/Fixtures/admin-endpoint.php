@@ -8,6 +8,7 @@ $scenario = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR
 putenv('CONTACT_MODULE_ROOT=' . $root);
 putenv('CONTACT_MODULE_PACKAGE=' . $package);
 ini_set('session.save_path', $root . '/sessions');
+ini_set('error_log', $root . '/php-errors.log');
 $_SERVER = [
     'DOCUMENT_ROOT' => $package . '/public',
     'REQUEST_METHOD' => $scenario['method'] ?? 'GET',

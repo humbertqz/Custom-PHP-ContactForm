@@ -9,7 +9,7 @@ use PDO;
 
 final class ConfigValidator
 {
-    public static function validate(Config $config): void
+    public static function validate(Config $config, bool $checkPdoDrivers = true): void
     {
         self::oneOf($config, 'APP_ENV', ['production', 'local', 'testing']);
         self::oneOf($config, 'LOCAL_RETENTION_MODE', ['permanent', 'until_synced', 'days', 'none']);
@@ -70,7 +70,8 @@ final class ConfigValidator
             $drivers[] = $config->text('RATE_LIMIT_DRIVER');
         }
         foreach ($drivers as $driver) {
-            if (!in_array($driver === 'sqlite' ? 'sqlite' : 'mysql', PDO::getAvailableDrivers(), true)) {
+            $pdoDriver = $driver === 'sqlite' ? 'sqlite' : 'mysql';
+            if ($checkPdoDrivers && !in_array($pdoDriver, PDO::getAvailableDrivers(), true)) {
                 throw new ConfigurationException("Motor PDO no disponible: $driver.");
             }
             if ($driver !== 'sqlite') {

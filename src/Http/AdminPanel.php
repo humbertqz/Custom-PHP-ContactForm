@@ -10,6 +10,7 @@ use ContactModule\Database\Connection;
 use ContactModule\Security\RateLimiter;
 use ContactModule\Security\TrustedProxyResolver;
 use PDO;
+use PDOException;
 use RuntimeException;
 use Throwable;
 
@@ -32,7 +33,7 @@ final class AdminPanel
         header('X-Content-Type-Options: nosniff');
 
         try {
-            $config = ConfigLoader::load($package, $root);
+            $config = ConfigLoader::load($package, $root, checkPdoDrivers: false);
             (new self($config, new Request($_SERVER, $_GET)))->handle();
         } catch (Throwable $error) {
             error_log('contact-module: admin request failed (' . $error::class . ')');
@@ -50,9 +51,7 @@ final class AdminPanel
         $name = $this->config->text('ADMIN_USERNAME');
         $hash = $this->config->text('ADMIN_PASSWORD_HASH');
         if (
-            !$this->config->flag('ADMIN_ENABLED') || !$this->config->flag('DATABASE_ENABLED')
-            || !$this->config->flag('RATE_LIMIT_ENABLED') || $this->config->text('DB_DRIVER') !== 'sqlite'
-            || $this->config->text('RATE_LIMIT_DRIVER') !== 'sqlite'
+            !$this->config->flag('ADMIN_ENABLED') || !$this->config->flag('RATE_LIMIT_ENABLED')
             || preg_match('/\A[A-Za-z0-9_.@-]{3,64}\z/D', $name) !== 1
             || password_get_info($hash)['algoName'] !== 'bcrypt'
         ) {
@@ -105,7 +104,23 @@ final class AdminPanel
         $page = filter_var($this->request->query['page'] ?? 1, FILTER_VALIDATE_INT, [
             'options' => ['min_range' => 1, 'max_range' => 100000],
         ]) ?: 1;
-        $messages = $loggedIn ? $this->messages($page) : [];
+        $showInbox = $loggedIn && $this->config->flag('DATABASE_ENABLED');
+        $messages = [];
+        if ($showInbox) {
+            try {
+                $messages = $this->messages($page);
+            } catch (PDOException) {
+                error_log('contact-module: admin inbox unavailable');
+                http_response_code(503);
+                $error = 'No se pudo consultar la bandeja. Inténtalo de nuevo en unos minutos.';
+                $showInbox = false;
+            }
+        }
+        $sheetsEnabled = $loggedIn && $this->config->flag('GOOGLE_SHEETS_ENABLED');
+        $spreadsheetId = $this->config->text('ADMIN_GOOGLE_SPREADSHEET_ID');
+        $sheetsUrl = $sheetsEnabled && preg_match('/\A[A-Za-z0-9_-]+\z/D', $spreadsheetId) === 1
+            ? 'https://docs.google.com/spreadsheets/d/' . $spreadsheetId . '/edit' : '';
+        $emailOnly = $loggedIn && $this->config->text('STORAGE_MODE') === 'email_only';
         $hasMore = count($messages) > self::PAGE_SIZE && $page < 100000;
         $messages = array_slice($messages, 0, self::PAGE_SIZE);
         require $this->config->package . '/templates/admin.php';
@@ -192,11 +207,16 @@ final class AdminPanel
             $this->request->value('REMOTE_ADDR'),
             $this->request->value('HTTP_X_FORWARDED_FOR')
         ) ?? 'unknown';
-        $path = $this->config->path('storage/cache/rate.sqlite');
-        if (!is_file($path)) {
-            throw new RuntimeException('Rate limit database unavailable.');
+        if ($this->config->text('RATE_LIMIT_DRIVER') === 'sqlite') {
+            $path = $this->config->path('storage/cache/rate.sqlite');
+            if (!is_file($path)) {
+                throw new RuntimeException('Rate limit database unavailable.');
+            }
+            $pdo = Connection::sqlite($path);
+        } else {
+            $pdo = Connection::mysql($this->config);
         }
-        $limiter = new RateLimiter(Connection::sqlite($path), $this->config->text('RATE_LIMIT_KEY'));
+        $limiter = new RateLimiter($pdo, $this->config->text('RATE_LIMIT_KEY'));
         return $limiter->allow('admin_ip', $address, 10, 900)
             && $limiter->allow('admin_global', 'all', 80, 900);
     }
@@ -204,8 +224,9 @@ final class AdminPanel
     /** @return list<array<string,string>> */
     private function messages(int $page): array
     {
-        $path = $this->config->path($this->config->text('DB_PATH'));
-        $pdo = Connection::sqlite($path, true);
+        $pdo = $this->config->text('DB_DRIVER') === 'sqlite'
+            ? Connection::sqlite($this->config->path($this->config->text('DB_PATH')), readOnly: true)
+            : Connection::mysql($this->config);
         $query = $pdo->prepare(
             'SELECT name, email, phone, subject, message, extra_fields, form_id, source_url, created_at
             FROM submissions ORDER BY id DESC LIMIT :limit OFFSET :offset'

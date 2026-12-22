@@ -8,44 +8,80 @@ use ContactModule\Database\Connection;
 use ContactModule\DTO\DeliveryStatus;
 use ContactModule\DTO\Submission;
 use ContactModule\Storage\SQLiteAdapter;
+use ContactModule\Storage\MySQLAdapter;
+use ContactModule\Support\Uuid;
 use Dotenv\Dotenv;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class AdminPanelTest extends TestCase
 {
-    public function testLoginShowsEscapedMessagesAndLogoutRevokesAccess(): void
+    /** @var array<string,string> */
+    private array $databaseEnv = [];
+
+    /** @return iterable<string,array{string}> */
+    public static function drivers(): iterable
+    {
+        foreach (['sqlite', 'mysql', 'mariadb'] as $driver) {
+            yield $driver => [$driver];
+        }
+    }
+
+    #[DataProvider('drivers')]
+    public function testLoginShowsEscapedMessagesAndLogoutRevokesAccess(string $driver): void
     {
         if (!class_exists(Dotenv::class) || !function_exists('proc_open')) {
             self::markTestSkipped('Composer dependencies and proc_open are required.');
+        }
+        if ($driver !== 'sqlite') {
+            $name = getenv('CONTACT_TEST_MYSQL_DATABASE');
+            if (!$name || !str_ends_with($name, '_test') || !in_array('mysql', \PDO::getAvailableDrivers(), true)) {
+                self::markTestSkipped('Provide an isolated MySQL/MariaDB database ending in _test.');
+            }
+            $this->databaseEnv = [
+                'DB_HOST' => getenv('CONTACT_TEST_MYSQL_HOST') ?: '127.0.0.1',
+                'DB_PORT' => getenv('CONTACT_TEST_MYSQL_PORT') ?: '3306',
+                'DB_DATABASE' => $name,
+                'DB_USERNAME' => getenv('CONTACT_TEST_MYSQL_USER') ?: '',
+                'DB_PASSWORD' => getenv('CONTACT_TEST_MYSQL_PASSWORD') ?: '',
+            ];
         }
         $root = sys_get_temp_dir() . '/contact-admin-test-' . bin2hex(random_bytes(12));
         mkdir($root, 0700);
         mkdir("$root/sessions", 0700);
         $password = 'synthetic-login-password';
         $hash = password_hash($password, PASSWORD_BCRYPT, ['cost' => 4]);
-        $env = "APP_ENV=local\nAPP_URL=http://localhost\nTURNSTILE_ENABLED=false\nRATE_LIMIT_KEY="
-            . str_repeat('a', 64);
+        $rateKey = bin2hex(random_bytes(32));
+        $env = "APP_ENV=local\nAPP_URL=http://localhost\nTURNSTILE_ENABLED=false\nRATE_LIMIT_KEY=$rateKey\n"
+            . "DB_DRIVER=$driver\nRATE_LIMIT_DRIVER=$driver\n";
         $admin = "ADMIN_ENABLED=true\nADMIN_USERNAME=operator\nADMIN_PASSWORD_HASH='$hash'\n";
-        file_put_contents("$root/.env", $env . PHP_EOL);
+        file_put_contents("$root/.env", $env);
+        $id = Uuid::create();
+        $storage = $pdo = null;
         try {
             $disabled = $this->request($root, []);
             self::assertSame(404, $disabled['status']);
             $php = dirname(__DIR__, 2) . '/bin/install.php';
             [$code, $output] = $this->command([PHP_BINARY, $php, '--non-interactive'], '', [
                 'CONTACT_MODULE_ROOT' => $root,
-            ]);
+            ] + $this->databaseEnv);
             self::assertSame(0, $code, $output);
-            $pdo = Connection::sqlite("$root/storage/database/contacts.sqlite");
-            $storage = new SQLiteAdapter($pdo);
+            if ($driver === 'sqlite') {
+                $storage = new SQLiteAdapter(Connection::sqlite("$root/storage/database/contacts.sqlite"));
+            } else {
+                $pdo = Connection::mysql(Support::config($this->databaseEnv));
+                $storage = new MySQLAdapter($pdo);
+                self::assertFileDoesNotExist("$root/storage/database/contacts.sqlite");
+                self::assertFileDoesNotExist("$root/storage/cache/rate.sqlite");
+            }
             $submission = new Submission(
-                '6f692e5b-7a58-459b-b8e4-27d28bf431f3',
+                $id,
                 'contact',
                 '2026-11-25T00:00:00Z',
                 ['name' => 'QA', 'message' => '<img src=x onerror=alert(1)>', 'utm' => 'utm_campaign=noviembre']
             );
             self::assertSame(DeliveryStatus::Completed, $storage->save($submission)->status);
-            unset($storage, $pdo);
-            file_put_contents("$root/.env", $env . PHP_EOL . $admin);
+            file_put_contents("$root/.env", $env . $admin);
 
             $login = $this->request($root, []);
             self::assertSame(200, $login['status']);
@@ -69,6 +105,37 @@ final class AdminPanelTest extends TestCase
             self::assertStringContainsString('&lt;img src=x onerror=alert(1)&gt;', $messages['body']);
             self::assertStringNotContainsString('<img src=x', $messages['body']);
 
+            $sheetsConfig = "GOOGLE_SHEETS_ENABLED=true\n"
+                . "GOOGLE_SCRIPT_URL=https://script.google.com/macros/s/synthetic/exec\n"
+                . 'GOOGLE_SCRIPT_TOKEN=' . str_repeat('s', 32) . "\nADMIN_GOOGLE_SPREADSHEET_ID=private-test-id\n";
+            $sheetsUrl = 'https://docs.google.com/spreadsheets/d/private-test-id/edit';
+            file_put_contents("$root/.env", $env . $admin . $sheetsConfig
+                . "DATABASE_ENABLED=false\nSTORAGE_MODE=google_sheets_only\n");
+            self::assertStringNotContainsString('private-test-id', $this->request($root, [])['body']);
+            $sheets = $this->request($root, ['session' => $auth['session']]);
+            self::assertSame(200, $sheets['status']);
+            self::assertStringContainsString($sheetsUrl, $sheets['body']);
+            self::assertStringNotContainsString('utm_campaign=noviembre', $sheets['body']);
+
+            if ($driver === 'sqlite') {
+                file_put_contents("$root/.env", $env . $admin . $sheetsConfig
+                    . "STORAGE_MODE=fallback\nDB_PATH=storage/database/missing.sqlite\n");
+                $unavailable = $this->request($root, ['session' => $auth['session']]);
+                self::assertSame(503, $unavailable['status']);
+                self::assertStringContainsString('No se pudo consultar la bandeja', $unavailable['body']);
+                self::assertStringContainsString($sheetsUrl, $unavailable['body']);
+                self::assertStringContainsString('Cerrar sesión', $unavailable['body']);
+                self::assertFileDoesNotExist("$root/storage/database/missing.sqlite");
+            }
+
+            file_put_contents("$root/.env", $env . $admin . "DATABASE_ENABLED=false\nSTORAGE_MODE=email_only\n"
+                . "MAIL_ENABLED=true\nMAIL_TRANSPORT=mail\nMAIL_FROM_ADDRESS=sender@example.com\n"
+                . "MAIL_TO_ADDRESS=inbox@example.com\n");
+            $email = $this->request($root, ['session' => $auth['session']]);
+            self::assertSame(200, $email['status']);
+            self::assertStringContainsString('buzón que recibe las notificaciones', $email['body']);
+            file_put_contents("$root/.env", $env . $admin);
+
             $logout = $this->request($root, ['method' => 'POST', 'session' => $auth['session'], 'body' => [
                 'action' => 'logout', 'csrf' => $this->token($messages['body']),
             ]]);
@@ -85,6 +152,13 @@ final class AdminPanelTest extends TestCase
             }
             self::assertSame(429, $this->request($root, $post)['status']);
         } finally {
+            if ($pdo !== null) {
+                $storage->delete($id);
+                $pdo->prepare('DELETE FROM rate_limits WHERE bucket IN (?, ?)')->execute([
+                    hash_hmac('sha256', "admin_ip\0" . '127.0.0.1', $rateKey),
+                    hash_hmac('sha256', "admin_global\0all", $rateKey),
+                ]);
+            }
             $files = new \RecursiveIteratorIterator(
                 new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
                 \RecursiveIteratorIterator::CHILD_FIRST
@@ -106,7 +180,11 @@ final class AdminPanelTest extends TestCase
     private function request(string $root, array $scenario): array
     {
         $fixture = dirname(__DIR__) . '/Fixtures/admin-endpoint.php';
-        [$code, $output] = $this->command([PHP_BINARY, $fixture, $root], json_encode($scenario, JSON_THROW_ON_ERROR));
+        [$code, $output] = $this->command(
+            [PHP_BINARY, $fixture, $root],
+            json_encode($scenario, JSON_THROW_ON_ERROR),
+            $this->databaseEnv ?: null
+        );
         self::assertSame(0, $code, $output);
         return json_decode($output, true, 8, JSON_THROW_ON_ERROR);
     }

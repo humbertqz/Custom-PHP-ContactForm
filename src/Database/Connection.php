@@ -6,11 +6,15 @@ namespace ContactModule\Database;
 
 use ContactModule\Config\Config;
 use PDO;
+use PDOException;
 
 final class Connection
 {
     public static function sqlite(string $path, bool $readOnly = false): PDO
     {
+        if (!in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+            throw new PDOException('PDO SQLite no está disponible.');
+        }
         $options = [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -31,6 +35,9 @@ final class Connection
 
     public static function mysql(Config $config): PDO
     {
+        if (!in_array('mysql', PDO::getAvailableDrivers(), true)) {
+            throw new PDOException('PDO MySQL no está disponible.');
+        }
         $dsn = sprintf(
             'mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
             $config->text('DB_HOST'),

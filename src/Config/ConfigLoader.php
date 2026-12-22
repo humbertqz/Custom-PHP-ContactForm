@@ -8,7 +8,7 @@ use Dotenv\Dotenv;
 
 final class ConfigLoader
 {
-    public static function load(string $package, string $root): Config
+    public static function load(string $package, string $root, bool $checkPdoDrivers = true): Config
     {
         $values = Dotenv::parse((string) file_get_contents($package . '/.env.example'));
         if (is_link($root . '/.env')) {
@@ -40,7 +40,7 @@ final class ConfigLoader
         }
 
         $config = new Config($root, $package, $values);
-        ConfigValidator::validate($config);
+        ConfigValidator::validate($config, $checkPdoDrivers);
         return $config;
     }
 }

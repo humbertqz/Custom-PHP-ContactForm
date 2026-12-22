@@ -10,7 +10,7 @@ Para revisar la configuración desde el navegador, abre `https://tudominio.com/c
 
 Este ZIP está preparado para la ruta `public_html/contact/`. Mantén `contact-module/` al lado de `public_html/`, así las claves y los datos quedan dentro de la cuenta del sitio, fuera de la raíz pública. Cada instalación debe usar su propio widget. Si rotas su secreto, se reinician los contadores del limitador asociados a la clave anterior.
 
-Si quieres consultar los envíos desde el navegador, activa el panel privado de SQLite. [Configurar el usuario y la contraseña](sqlite-admin.md)
+Si quieres consultar los envíos desde el navegador, activa el panel privado de mensajes. [Configurar el usuario y la contraseña](sqlite-admin.md)
 
 ## Añadir la captura UTM a una instalación existente
 

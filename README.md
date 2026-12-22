@@ -48,7 +48,7 @@ Sirve únicamente los archivos de `public/` y guarda `.env`, las bases SQLite y 
 | --- | --- |
 | Dominio, correo, destinatarios y plantillas | [Configuración](docs/configuration.md) |
 | SQLite, MySQL y MariaDB | [Bases de datos](docs/database.md) |
-| Inicio de sesión y consulta de mensajes en SQLite | [Panel de mensajes](docs/sqlite-admin.md) |
+| Panel privado para SQLite, MySQL, MariaDB, Google Sheets y correo | [Panel de mensajes](docs/sqlite-admin.md) |
 | Hoja privada del cliente y despliegue de Apps Script | [Google Sheets](docs/google-sheets.md) |
 | Widgets, hostnames y rotación de claves | [Turnstile](docs/turnstile.md) |
 | Destinos obligatorios, almacenamiento de respaldo y reintentos | [Arquitectura y políticas de entrega](docs/architecture.md) |

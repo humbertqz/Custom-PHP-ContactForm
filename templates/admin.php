@@ -187,6 +187,7 @@ $messageCount = count($messages);
 
         .empty { padding: clamp(2rem, 7vw, 4rem) 1rem; text-align: center; }
         .empty-icon { margin: 0 auto .8rem; }
+        .destination { margin-bottom: 1rem; }
         .pagination { margin-top: 1.15rem; }
         .pagination-links { justify-content: flex-start; }
         .error {
@@ -264,35 +265,43 @@ $messageCount = count($messages);
             <?php if ($error !== '') : ?>
         <p class="error" role="alert"><?= $escape($error) ?></p>
             <?php endif; ?>
+            <?php if ($sheetsUrl !== '') : ?>
+        <p class="destination"><a class="button" href="<?= $escape($sheetsUrl) ?>">Abrir Google Sheets</a></p>
+            <?php elseif ($sheetsEnabled && !$showInbox) : ?>
+        <p class="destination">Consulta los mensajes en la hoja de Google Sheets configurada para el formulario.</p>
+            <?php elseif ($emailOnly) : ?>
+        <p class="destination">Consulta los mensajes en el buzón que recibe las notificaciones del formulario.</p>
+            <?php endif; ?>
+            <?php if ($showInbox) : ?>
         <div class="inbox">
-            <?php if ($messages) : ?>
+                <?php if ($messages) : ?>
             <div class="columns" aria-hidden="true">
                 <span>Remitente</span><span>Mensaje</span><span>Recibido</span>
             </div>
-            <?php else : ?>
+                <?php else : ?>
             <div class="empty">
                 <span class="empty-icon" aria-hidden="true"><i class="envelope"></i></span>
                 <h2><?= $page === 1 ? 'Aún no hay mensajes guardados.' : 'No hay mensajes en esta página.' ?></h2>
             </div>
-            <?php endif; ?>
-            <?php foreach ($messages as $entry) : ?>
-                <?php
-                $sender = $entry['name'] ?: $entry['email'] ?: 'Mensaje';
-                $parts = preg_split('/\s+/u', trim($sender), -1, PREG_SPLIT_NO_EMPTY) ?: ['M'];
-                $initials = mb_substr($parts[0], 0, 1, 'UTF-8');
-                if (count($parts) > 1) {
-                    $initials .= mb_substr($parts[count($parts) - 1], 0, 1, 'UTF-8');
-                }
-                $initials = mb_strtoupper($initials, 'UTF-8');
-                $subject = $entry['subject'] ?: 'Sin asunto';
-                $preview = preg_replace('/\s+/u', ' ', trim($entry['message'])) ?? '';
-                $preview = mb_strimwidth($preview, 0, 140, '…', 'UTF-8');
-                $date = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $entry['created_at'], $utc);
-                $dateText = $date
+                <?php endif; ?>
+                <?php foreach ($messages as $entry) : ?>
+                    <?php
+                    $sender = $entry['name'] ?: $entry['email'] ?: 'Mensaje';
+                    $parts = preg_split('/\s+/u', trim($sender), -1, PREG_SPLIT_NO_EMPTY) ?: ['M'];
+                    $initials = mb_substr($parts[0], 0, 1, 'UTF-8');
+                    if (count($parts) > 1) {
+                        $initials .= mb_substr($parts[count($parts) - 1], 0, 1, 'UTF-8');
+                    }
+                    $initials = mb_strtoupper($initials, 'UTF-8');
+                    $subject = $entry['subject'] ?: 'Sin asunto';
+                    $preview = preg_replace('/\s+/u', ' ', trim($entry['message'])) ?? '';
+                    $preview = mb_strimwidth($preview, 0, 140, '…', 'UTF-8');
+                    $date = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $entry['created_at'], $utc);
+                    $dateText = $date
                     ? $date->format('j') . ' ' . $months[(int) $date->format('n') - 1] . ' ' . $date->format('Y')
                     : $entry['created_at'];
-                $extra = json_decode($entry['extra_fields'], true);
-                ?>
+                    $extra = json_decode($entry['extra_fields'], true);
+                    ?>
             <details class="entry">
                 <summary class="message-row">
                     <span class="sender">
@@ -350,20 +359,21 @@ $messageCount = count($messages);
                     </div>
                 </div>
             </details>
-            <?php endforeach; ?>
+                <?php endforeach; ?>
         </div>
-            <?php if ($page > 1 || $hasMore) : ?>
+                <?php if ($page > 1 || $hasMore) : ?>
         <nav class="pagination" aria-label="Páginas de mensajes">
             <span class="muted" aria-current="page">Página <?= $page ?></span>
             <div class="pagination-links">
-                <?php if ($page > 1) : ?>
+                    <?php if ($page > 1) : ?>
                 <a class="button" href="<?= $escape($path) ?>?page=<?= $page - 1 ?>">Más recientes</a>
-                <?php endif; ?>
-                <?php if ($hasMore) : ?>
+                    <?php endif; ?>
+                    <?php if ($hasMore) : ?>
                 <a class="button" href="<?= $escape($path) ?>?page=<?= $page + 1 ?>">Más antiguos</a>
-                <?php endif; ?>
+                    <?php endif; ?>
             </div>
         </nav>
+                <?php endif; ?>
             <?php endif; ?>
         <?php else : ?>
         <section class="login">
