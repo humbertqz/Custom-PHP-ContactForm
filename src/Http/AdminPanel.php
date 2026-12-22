@@ -8,19 +8,21 @@ use ContactModule\Config\Config;
 use ContactModule\Config\ConfigLoader;
 use ContactModule\Contracts\CaptchaInterface;
 use ContactModule\Database\Connection;
+use ContactModule\DTO\MessageDateRange;
 use ContactModule\Security\RateLimiter;
 use ContactModule\Security\TrustedProxyResolver;
 use ContactModule\Security\TurnstileAdapter;
+use ContactModule\Services\AdminInbox;
 use ContactModule\Support\HttpClient;
-use PDO;
 use PDOException;
+use PDOStatement;
 use RuntimeException;
 use Throwable;
 
 final class AdminPanel
 {
     private const SESSION_COOKIE = 'PCM_ADMIN';
-    private const PAGE_SIZE = 20;
+    private const PAGE_SIZES = [25, 50, 100];
     private const CSP = 'default-src \'none\'; style-src \'unsafe-inline\'; '
         . 'form-action \'self\'; frame-ancestors \'none\'; base-uri \'none\'';
 
@@ -89,16 +91,21 @@ final class AdminPanel
         $stamp = hash('sha256', $name . "\0" . $hash);
         $this->startSession($secure, $path);
         $now = time();
+        $lastSeen = $_SESSION['last_seen'] ?? null;
+        $signedIn = $_SESSION['signed_in'] ?? null;
         $loggedIn = is_string($_SESSION['auth'] ?? null)
             && hash_equals($stamp, $_SESSION['auth'])
-            && (int) ($_SESSION['last_seen'] ?? 0) > $now - 1800
-            && (int) ($_SESSION['signed_in'] ?? 0) > $now - 28800;
+            && is_int($lastSeen) && $lastSeen > $now - 1800
+            && is_int($signedIn) && $signedIn > $now - 28800;
         if ($loggedIn) {
             $_SESSION['last_seen'] = $now;
         } else {
             unset($_SESSION['auth'], $_SESSION['last_seen'], $_SESSION['signed_in']);
         }
-        $token = $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+        $token = $_SESSION['csrf'] ?? null;
+        if (!is_string($token)) {
+            $token = $_SESSION['csrf'] = bin2hex(random_bytes(32));
+        }
         $error = '';
 
         if ($method === 'POST') {
@@ -112,11 +119,33 @@ final class AdminPanel
         $page = filter_var($this->request->query['page'] ?? 1, FILTER_VALIDATE_INT, [
             'options' => ['min_range' => 1, 'max_range' => 100000],
         ]) ?: 1;
+        $pageSizes = self::PAGE_SIZES;
+        $requestedSize = filter_var($this->request->query['per_page'] ?? null, FILTER_VALIDATE_INT);
+        $pageSize = in_array($requestedSize, $pageSizes, true) ? $requestedSize : $pageSizes[0];
         $showInbox = $loggedIn && $this->config->flag('DATABASE_ENABLED');
+        $export = $method === 'GET' && ($this->request->query['download'] ?? null) === 'csv';
+        $range = MessageDateRange::fromQuery($showInbox ? $this->request->query : []);
         $messages = [];
-        if ($showInbox) {
+        if ($export && !$showInbox) {
+            http_response_code($loggedIn ? 404 : 403);
+            echo 'La descarga no está disponible.';
+            return;
+        }
+        if ($range->error !== '') {
+            http_response_code(400);
+            $error = $range->error;
+        } elseif ($showInbox) {
             try {
-                $messages = $this->messages($page);
+                $pdo = $this->config->text('DB_DRIVER') === 'sqlite'
+                    ? Connection::sqlite($this->config->path($this->config->text('DB_PATH')), readOnly: true)
+                    : Connection::mysql($this->config);
+                $inbox = new AdminInbox($pdo);
+                $query = $inbox->query($range, $export ? null : $pageSize + 1, ($page - 1) * $pageSize);
+                if ($export) {
+                    $this->download($inbox, $query);
+                    return;
+                }
+                $messages = $query->fetchAll();
             } catch (PDOException) {
                 error_log('contact-module: admin inbox unavailable');
                 http_response_code(503);
@@ -129,8 +158,8 @@ final class AdminPanel
         $sheetsUrl = $sheetsEnabled && preg_match('/\A[A-Za-z0-9_-]+\z/D', $spreadsheetId) === 1
             ? 'https://docs.google.com/spreadsheets/d/' . $spreadsheetId . '/edit' : '';
         $emailOnly = $loggedIn && $this->config->text('STORAGE_MODE') === 'email_only';
-        $hasMore = count($messages) > self::PAGE_SIZE && $page < 100000;
-        $messages = array_slice($messages, 0, self::PAGE_SIZE);
+        $hasMore = count($messages) > $pageSize && $page < 100000;
+        $messages = array_slice($messages, 0, $pageSize);
         $showTurnstile = !$loggedIn && $this->captcha !== null;
         $turnstileSiteKey = $showTurnstile ? $this->config->text('TURNSTILE_SITE_KEY') : '';
         $turnstileAction = TurnstileAdapter::ADMIN_ACTION;
@@ -252,19 +281,20 @@ final class AdminPanel
             && $limiter->allow('admin_global', 'all', 80, 900);
     }
 
-    /** @return list<array<string,string>> */
-    private function messages(int $page): array
+    private function download(AdminInbox $inbox, PDOStatement $query): void
     {
-        $pdo = $this->config->text('DB_DRIVER') === 'sqlite'
-            ? Connection::sqlite($this->config->path($this->config->text('DB_PATH')), readOnly: true)
-            : Connection::mysql($this->config);
-        $query = $pdo->prepare(
-            'SELECT name, email, phone, subject, message, extra_fields, form_id, source_url, created_at
-            FROM submissions ORDER BY id DESC LIMIT :limit OFFSET :offset'
-        );
-        $query->bindValue(':limit', self::PAGE_SIZE + 1, PDO::PARAM_INT);
-        $query->bindValue(':offset', ($page - 1) * self::PAGE_SIZE, PDO::PARAM_INT);
-        $query->execute();
-        return $query->fetchAll();
+        $stream = fopen('php://output', 'wb');
+        if ($stream === false) {
+            throw new RuntimeException('Cannot open CSV output.');
+        }
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="mensajes-contacto.csv"');
+        try {
+            $inbox->writeCsv($query, $stream);
+        } catch (PDOException) {
+            error_log('contact-module: admin export interrupted');
+        } finally {
+            fclose($stream);
+        }
     }
 }

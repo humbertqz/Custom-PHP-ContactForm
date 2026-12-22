@@ -9,6 +9,16 @@ $metadataLabels = [
     'name' => 'Nombre', 'email' => 'Correo', 'phone' => 'Teléfono', 'form_id' => 'Formulario', 'source_url' => 'Origen',
 ];
 $messageCount = count($messages);
+$dateParameters = $range->parameters();
+$sizeParameter = $pageSize === $pageSizes[0] ? [] : ['per_page' => $pageSize];
+$listParameters = $dateParameters + $sizeParameter;
+$pageUrl = static fn (int $number): string => $path . '?' . http_build_query(['page' => $number] + $listParameters);
+$clearFilterUrl = $path . ($sizeParameter === [] ? '' : '?' . http_build_query($sizeParameter));
+$emptyMessage = match (true) {
+    $page > 1 => 'No hay mensajes en esta página.',
+    $dateParameters !== [] => 'No hay mensajes en el rango seleccionado.',
+    default => 'Aún no hay mensajes guardados.',
+};
 ?>
 <!doctype html>
 <html lang="es">
@@ -191,6 +201,11 @@ $messageCount = count($messages);
         .empty { padding: clamp(2rem, 7vw, 4rem) 1rem; text-align: center; }
         .empty-icon { margin: 0 auto .8rem; }
         .destination { margin-bottom: 1rem; }
+        .inbox-filter, .filter-fields, .filter-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+        .inbox-filter { align-items: flex-end; column-gap: 1rem; margin-bottom: 1rem; }
+        .filter-fields { flex: 0 1 27rem; }
+        .filter-fields label { display: grid; flex: 1 1 8.25rem; gap: .25rem; font-size: .875rem; font-weight: 650; }
+        .filter-hint { flex-basis: 100%; }
         .pagination { margin-top: 1.15rem; }
         .pagination-links { justify-content: flex-start; }
         .error {
@@ -206,7 +221,7 @@ $messageCount = count($messages);
         .login { max-width: 26rem; margin: clamp(1rem, 8vh, 4rem) auto 0; padding: clamp(1.2rem, 5vw, 2rem); }
         .login h1 { font-size: 1.85rem; margin-bottom: 1.35rem; }
         .login label { display: block; margin: 1rem 0 .35rem; font-size: .875rem; font-weight: 650; }
-        .login input {
+        .login input, .filter-fields input, .filter-fields select {
             width: 100%;
             min-height: 2.75rem;
             padding: .6rem .7rem;
@@ -277,6 +292,35 @@ $messageCount = count($messages);
         <p class="destination">Consulta los mensajes en el buzón que recibe las notificaciones del formulario.</p>
             <?php endif; ?>
             <?php if ($showInbox) : ?>
+        <form class="inbox-filter" method="get" action="<?= $escape($path) ?>" aria-label="Opciones del listado">
+            <div class="filter-fields">
+                <label for="from">Desde
+                    <input id="from" name="from" type="date" value="<?= $escape($range->from) ?>"
+                        max="9999-12-31" aria-describedby="date-hint">
+                </label>
+                <label for="to">Hasta
+                    <input id="to" name="to" type="date" value="<?= $escape($range->to) ?>"
+                        max="9999-12-31" aria-describedby="date-hint">
+                </label>
+                <label for="per-page">Mensajes por página
+                    <select id="per-page" name="per_page">
+                        <?php foreach ($pageSizes as $size) : ?>
+                        <option value="<?= $size ?>"<?= $size === $pageSize ? ' selected' : '' ?>><?= $size ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </label>
+            </div>
+            <div class="filter-actions">
+                <button class="button primary" type="submit">Aplicar</button>
+                <button class="button" type="submit" name="download" value="csv">Descargar CSV</button>
+                    <?php if ($dateParameters !== [] || $range->error !== '') : ?>
+                <a class="button" href="<?= $escape($clearFilterUrl) ?>">Limpiar filtro</a>
+                    <?php endif; ?>
+            </div>
+            <p class="filter-hint muted" id="date-hint">Fechas en UTC. Sin fechas se incluyen todos los mensajes.</p>
+        </form>
+            <?php endif; ?>
+            <?php if ($showInbox && $range->error === '') : ?>
         <div class="inbox">
                 <?php if ($messages) : ?>
             <div class="columns" aria-hidden="true">
@@ -285,7 +329,7 @@ $messageCount = count($messages);
                 <?php else : ?>
             <div class="empty">
                 <span class="empty-icon" aria-hidden="true"><i class="envelope"></i></span>
-                <h2><?= $page === 1 ? 'Aún no hay mensajes guardados.' : 'No hay mensajes en esta página.' ?></h2>
+                <h2><?= $emptyMessage ?></h2>
             </div>
                 <?php endif; ?>
                 <?php foreach ($messages as $entry) : ?>
@@ -370,10 +414,10 @@ $messageCount = count($messages);
             <span class="muted" aria-current="page">Página <?= $page ?></span>
             <div class="pagination-links">
                     <?php if ($page > 1) : ?>
-                <a class="button" href="<?= $escape($path) ?>?page=<?= $page - 1 ?>">Más recientes</a>
+                <a class="button" href="<?= $escape($pageUrl($page - 1)) ?>">Más recientes</a>
                     <?php endif; ?>
                     <?php if ($hasMore) : ?>
-                <a class="button" href="<?= $escape($path) ?>?page=<?= $page + 1 ?>">Más antiguos</a>
+                <a class="button" href="<?= $escape($pageUrl($page + 1)) ?>">Más antiguos</a>
                     <?php endif; ?>
             </div>
         </nav>

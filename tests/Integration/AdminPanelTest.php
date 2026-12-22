@@ -66,6 +66,7 @@ final class AdminPanelTest extends TestCase
         $admin = "ADMIN_ENABLED=true\nADMIN_USERNAME=operator\nADMIN_PASSWORD_HASH='$hash'\n";
         file_put_contents("$root/.env", $env);
         $id = Uuid::create();
+        $ids = [$id];
         $storage = $pdo = null;
         try {
             $disabled = $this->request($root, []);
@@ -137,6 +138,20 @@ final class AdminPanelTest extends TestCase
             self::assertStringContainsString('&lt;img src=x onerror=alert(1)&gt;', $messages['body']);
             self::assertStringNotContainsString('<img src=x', $messages['body']);
 
+            $lastMessage = "Línea 1, con \"comillas\"\nLínea 2";
+            $samples = [
+                ['2026-11-24T23:59:59Z', 'Fuera del rango anterior', 'QA'],
+                ['2026-11-26T00:00:00Z', 'Fuera del rango posterior', 'QA'],
+                ['2026-11-25T23:59:59Z', $lastMessage, ' =1+1'],
+                ...array_fill(0, 100, ['2026-11-25T12:00:00Z', 'Mensaje del rango', 'QA']),
+            ];
+            foreach ($samples as [$received, $message, $sender]) {
+                $ids[] = $sampleId = Uuid::create();
+                $sample = new Submission($sampleId, 'contact', $received, ['name' => $sender, 'message' => $message]);
+                self::assertSame(DeliveryStatus::Completed, $storage->save($sample)->status);
+            }
+            $this->assertDateFilterAndDownload($root, $auth['session'], $lastMessage);
+
             $sheetsConfig = "GOOGLE_SHEETS_ENABLED=true\n"
                 . "GOOGLE_SCRIPT_URL=https://script.google.com/macros/s/synthetic/exec\n"
                 . 'GOOGLE_SCRIPT_TOKEN=' . str_repeat('s', 32) . "\nADMIN_GOOGLE_SPREADSHEET_ID=private-test-id\n";
@@ -148,6 +163,10 @@ final class AdminPanelTest extends TestCase
             self::assertSame(200, $sheets['status']);
             self::assertStringContainsString($sheetsUrl, $sheets['body']);
             self::assertStringNotContainsString('utm_campaign=noviembre', $sheets['body']);
+            self::assertStringNotContainsString('Descargar CSV', $sheets['body']);
+            self::assertSame(404, $this->request($root, [
+                'session' => $auth['session'], 'query' => ['download' => 'csv'],
+            ])['status']);
 
             if ($driver === 'sqlite') {
                 file_put_contents("$root/.env", $env . $admin . $sheetsConfig
@@ -185,7 +204,9 @@ final class AdminPanelTest extends TestCase
             self::assertSame(429, $this->request($root, $post)['status']);
         } finally {
             if ($pdo !== null) {
-                $storage->delete($id);
+                foreach ($ids as $savedId) {
+                    $storage->delete($savedId);
+                }
                 $pdo->prepare('DELETE FROM rate_limits WHERE bucket IN (?, ?)')->execute([
                     hash_hmac('sha256', "admin_ip\0" . '127.0.0.1', $rateKey),
                     hash_hmac('sha256', "admin_global\0all", $rateKey),
@@ -200,6 +221,78 @@ final class AdminPanelTest extends TestCase
             }
             rmdir($root);
         }
+    }
+
+    private function assertDateFilterAndDownload(string $root, string $session, string $lastMessage): void
+    {
+        $auth = ['session' => $session];
+        $range = ['from' => '2026-11-25', 'to' => '2026-11-25'];
+        $filtered = $this->request($root, $auth + ['query' => $range]);
+        self::assertSame(200, $filtered['status']);
+        self::assertStringContainsString('25 mensajes en esta página', $filtered['body']);
+        self::assertStringContainsString('<option value="25" selected>', $filtered['body']);
+        self::assertStringContainsString('page=2&amp;from=2026-11-25&amp;to=2026-11-25', $filtered['body']);
+        self::assertStringNotContainsString('Fuera del rango', $filtered['body']);
+        $older = $this->request($root, $auth + ['query' => $range + ['page' => '2']]);
+        self::assertStringContainsString('25 mensajes en esta página', $older['body']);
+        self::assertStringContainsString('page=1&amp;from=2026-11-25&amp;to=2026-11-25', $older['body']);
+        foreach ([50, 100] as $size) {
+            $params = $range + ['per_page' => (string) $size];
+            $first = $this->request($root, $auth + ['query' => $params]);
+            self::assertStringContainsString($size . ' mensajes en esta página', $first['body']);
+            self::assertStringContainsString('<option value="' . $size . '" selected>', $first['body']);
+            self::assertStringContainsString(
+                'page=2&amp;from=2026-11-25&amp;to=2026-11-25&amp;per_page=' . $size,
+                $first['body']
+            );
+            self::assertStringContainsString('?per_page=' . $size . '">Limpiar filtro', $first['body']);
+        }
+        $last = $this->request($root, $auth + ['query' => $range + ['page' => '2', 'per_page' => '100']]);
+        self::assertStringContainsString('2 mensajes en esta página', $last['body']);
+        self::assertStringContainsString('utm_campaign=noviembre', $last['body']);
+        self::assertStringNotContainsString('Fuera del rango', $last['body']);
+        $invalidSize = $this->request($root, $auth + ['query' => $range + ['per_page' => '150']]);
+        self::assertStringContainsString('25 mensajes en esta página', $invalidSize['body']);
+
+        $fromOnly = $this->request($root, $auth + ['query' => ['from' => '2026-11-26']]);
+        self::assertStringContainsString('Fuera del rango posterior', $fromOnly['body']);
+        self::assertStringNotContainsString('Mensaje del rango', $fromOnly['body']);
+
+        $export = ['query' => $range + ['download' => 'csv', 'page' => '2', 'per_page' => '50']];
+        $denied = $this->request($root, $export);
+        self::assertSame(403, $denied['status']);
+        self::assertStringNotContainsString('Mensaje del rango', $denied['body']);
+        $csv = $this->request($root, $auth + $export);
+        self::assertSame(200, $csv['status']);
+        self::assertStringStartsWith("\xEF\xBB\xBF", $csv['body']);
+        $stream = fopen('php://memory', 'w+b');
+        self::assertIsResource($stream);
+        fwrite($stream, substr($csv['body'], 3));
+        rewind($stream);
+        $rows = [];
+        while (($row = fgetcsv($stream, escape: '')) !== false) {
+            $rows[] = $row;
+        }
+        fclose($stream);
+        self::assertCount(103, $rows);
+        self::assertSame('Recibido (UTC)', $rows[0][0]);
+        self::assertSame('2026-11-25T23:59:59Z', $rows[101][0]);
+        self::assertSame("' =1+1", $rows[101][1]);
+        self::assertSame($lastMessage, $rows[101][5]);
+        self::assertSame('2026-11-25T00:00:00Z', $rows[102][0]);
+
+        $invalidRanges = [
+            ['from' => '2026-02-30'],
+            ['to' => ['2026-11-25']],
+            ['from' => '2026-11-26', 'to' => '2026-11-25'],
+        ];
+        foreach ($invalidRanges as $invalid) {
+            $response = $this->request($root, $auth + ['query' => $invalid + ['download' => 'csv']]);
+            self::assertSame(400, $response['status']);
+            self::assertStringNotContainsString('Mensaje del rango', $response['body']);
+        }
+        $empty = $this->request($root, $auth + ['query' => ['to' => '2026-11-23']]);
+        self::assertStringContainsString('No hay mensajes en el rango seleccionado.', $empty['body']);
     }
 
     private function token(string $page): string

@@ -18,7 +18,7 @@ $_SERVER = [
     'CONTENT_LENGTH' => '256',
     'REMOTE_ADDR' => '127.0.0.1',
 ];
-$_GET = [];
+$_GET = $scenario['query'] ?? [];
 $_POST = $scenario['body'] ?? [];
 $_COOKIE = isset($scenario['session']) ? ['PCM_ADMIN' => $scenario['session']] : [];
 ob_start();
