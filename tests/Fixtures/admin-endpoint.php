@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use ContactModule\Http\AdminPanel;
+use ContactModule\Support\HttpClient;
+
 $root = $argv[1];
 $package = dirname(__DIR__, 2);
 $scenario = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
@@ -19,7 +22,34 @@ $_GET = [];
 $_POST = $scenario['body'] ?? [];
 $_COOKIE = isset($scenario['session']) ? ['PCM_ADMIN' => $scenario['session']] : [];
 ob_start();
-require $package . '/public/admin.php';
+if ($scenario['stubTurnstile'] ?? false) {
+    require $package . '/vendor/autoload.php';
+    $http = new class extends HttpClient {
+        public function request(
+            string $method,
+            string $url,
+            ?string $body,
+            int $timeout,
+            array $headers = ['Content-Type: application/json'],
+        ): array {
+            $input = json_decode($body ?? '', true, 8, JSON_THROW_ON_ERROR);
+            $token = $input['response'];
+            if ($token === 'outage') {
+                throw new RuntimeException('Simulated outage.');
+            }
+            $data = match ($token) {
+                'valid' => ['success' => true, 'hostname' => 'localhost', 'action' => 'admin_login'],
+                'contact' => ['success' => true, 'hostname' => 'localhost', 'action' => 'contact'],
+                'other-host' => ['success' => true, 'hostname' => 'other.example', 'action' => 'admin_login'],
+                default => ['success' => false, 'error-codes' => ['timeout-or-duplicate']],
+            };
+            return ['status' => 200, 'body' => json_encode($data, JSON_THROW_ON_ERROR), 'location' => null];
+        }
+    };
+    AdminPanel::serve($package, $root, $http);
+} else {
+    require $package . '/public/admin.php';
+}
 $body = ob_get_clean();
 echo json_encode([
     'status' => http_response_code() ?: 200, 'body' => $body, 'session' => session_id(),

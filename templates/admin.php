@@ -16,6 +16,9 @@ $messageCount = count($messages);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= $loggedIn ? 'Mensajes de contacto' : 'Iniciar sesión' ?></title>
+    <?php if ($showTurnstile) : ?>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" defer></script>
+    <?php endif; ?>
     <style>
         :root {
             color-scheme: light;
@@ -215,6 +218,7 @@ $messageCount = count($messages);
         }
 
         .login .button { width: 100%; margin-top: 1.2rem; }
+        .login .cf-turnstile { margin-top: 1rem; }
 
         @media (max-width: 42rem) {
             .columns { display: none; }
@@ -387,6 +391,15 @@ $messageCount = count($messages);
                 <input id="username" name="username" autocomplete="username" maxlength="64" required>
                 <label for="password">Contraseña</label>
                 <input id="password" name="password" type="password" autocomplete="current-password" required>
+                <?php if ($showTurnstile) : ?>
+                <div class="cf-turnstile"
+                    data-sitekey="<?= $escape($turnstileSiteKey) ?>"
+                    data-action="<?= $escape($turnstileAction) ?>"
+                    data-size="compact"
+                    data-appearance="interaction-only"
+                    data-language="es"></div>
+                <noscript><p class="muted">Activa JavaScript para completar la verificación de seguridad.</p></noscript>
+                <?php endif; ?>
                 <button class="button primary" name="action" value="login">Entrar</button>
             </form>
         </section>

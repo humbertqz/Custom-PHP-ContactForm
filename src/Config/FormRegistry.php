@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ContactModule\Config;
 
+use ContactModule\Security\TurnstileAdapter;
+
 final class FormRegistry
 {
     /** @var array<string, array<string, mixed>> */
@@ -59,6 +61,13 @@ final class FormRegistry
         $action = $form['turnstile_action'] ?? $this->config->text('TURNSTILE_ACTION');
         if (!is_string($action) || !self::validAction($action)) {
             throw new ConfigurationException("Acción Turnstile inválida para $id.");
+        }
+        if (
+            $action === TurnstileAdapter::ADMIN_ACTION
+            && $this->config->flag('ADMIN_ENABLED')
+            && $this->config->flag('TURNSTILE_ENABLED')
+        ) {
+            throw new ConfigurationException("La acción Turnstile de $id está reservada para el panel.");
         }
         $form['turnstile_action'] = $action;
         $channels = $form['channels'] ?? [];

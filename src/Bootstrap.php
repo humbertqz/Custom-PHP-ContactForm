@@ -87,12 +87,7 @@ final class Bootstrap
             $config->integer('GOOGLE_SCRIPT_TIMEOUT')
         ) : null;
         $this->mail = $config->flag('MAIL_ENABLED') ? new MailService($config) : null;
-        $this->captcha = $config->flag('TURNSTILE_ENABLED') ? new TurnstileAdapter(
-            $http,
-            $config->text('TURNSTILE_SECRET_KEY'),
-            $config->list('TURNSTILE_ALLOWED_HOSTNAMES'),
-            $config->integer('TURNSTILE_TIMEOUT')
-        ) : null;
+        $this->captcha = TurnstileAdapter::fromConfig($config, $http);
         $storage = new StorageManager($config->text('STORAGE_MODE'), $local, $sheets, $this->mail);
         if ($this->queue !== null) {
             $this->worker = new JobProcessor(

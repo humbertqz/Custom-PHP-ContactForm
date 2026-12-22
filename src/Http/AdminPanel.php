@@ -6,9 +6,12 @@ namespace ContactModule\Http;
 
 use ContactModule\Config\Config;
 use ContactModule\Config\ConfigLoader;
+use ContactModule\Contracts\CaptchaInterface;
 use ContactModule\Database\Connection;
 use ContactModule\Security\RateLimiter;
 use ContactModule\Security\TrustedProxyResolver;
+use ContactModule\Security\TurnstileAdapter;
+use ContactModule\Support\HttpClient;
 use PDO;
 use PDOException;
 use RuntimeException;
@@ -18,23 +21,28 @@ final class AdminPanel
 {
     private const SESSION_COOKIE = 'PCM_ADMIN';
     private const PAGE_SIZE = 20;
+    private const CSP = 'default-src \'none\'; style-src \'unsafe-inline\'; '
+        . 'form-action \'self\'; frame-ancestors \'none\'; base-uri \'none\'';
 
-    private function __construct(private Config $config, private Request $request)
-    {
+    private function __construct(
+        private Config $config,
+        private Request $request,
+        private ?CaptchaInterface $captcha,
+    ) {
     }
 
-    public static function serve(string $package, string $root): void
+    public static function serve(string $package, string $root, ?HttpClient $http = null): void
     {
         header('Cache-Control: no-store');
         header('Content-Type: text/html; charset=UTF-8');
-        header('Content-Security-Policy: default-src \'none\'; style-src \'unsafe-inline\'; '
-            . 'form-action \'self\'; frame-ancestors \'none\'; base-uri \'none\'');
+        header('Content-Security-Policy: ' . self::CSP);
         header('Referrer-Policy: no-referrer');
         header('X-Content-Type-Options: nosniff');
 
         try {
             $config = ConfigLoader::load($package, $root, checkPdoDrivers: false);
-            (new self($config, new Request($_SERVER, $_GET)))->handle();
+            $captcha = TurnstileAdapter::fromConfig($config, $http ?? new HttpClient());
+            (new self($config, new Request($_SERVER, $_GET), $captcha))->handle();
         } catch (Throwable $error) {
             error_log('contact-module: admin request failed (' . $error::class . ')');
             http_response_code(503);
@@ -123,6 +131,13 @@ final class AdminPanel
         $emailOnly = $loggedIn && $this->config->text('STORAGE_MODE') === 'email_only';
         $hasMore = count($messages) > self::PAGE_SIZE && $page < 100000;
         $messages = array_slice($messages, 0, self::PAGE_SIZE);
+        $showTurnstile = !$loggedIn && $this->captcha !== null;
+        $turnstileSiteKey = $showTurnstile ? $this->config->text('TURNSTILE_SITE_KEY') : '';
+        $turnstileAction = TurnstileAdapter::ADMIN_ACTION;
+        if ($showTurnstile) {
+            header('Content-Security-Policy: ' . self::CSP
+                . '; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com');
+        }
         require $this->config->package . '/templates/admin.php';
     }
 
@@ -155,8 +170,9 @@ final class AdminPanel
     ): string {
         $length = $this->request->value('CONTENT_LENGTH');
         $submitted = $_POST['csrf'] ?? null;
+        $maxLength = !$loggedIn && $this->captcha !== null ? 8192 : 4096;
         if (
-            !ctype_digit($length) || (int) $length > 4096
+            !ctype_digit($length) || (int) $length > $maxLength
             || !isset($_COOKIE[self::SESSION_COOKIE]) || !is_string($submitted) || !hash_equals($token, $submitted)
         ) {
             http_response_code(403);
@@ -171,10 +187,30 @@ final class AdminPanel
                 'expires' => 1, 'path' => $path, 'secure' => $secure, 'httponly' => true, 'samesite' => 'Strict',
             ]);
         } elseif (!$loggedIn && $action === 'login') {
-            if (!$this->allowLogin()) {
+            $proxy = new TrustedProxyResolver($this->config->list('TRUSTED_PROXIES'));
+            $ip = $proxy->resolve(
+                $this->request->value('REMOTE_ADDR'),
+                $this->request->value('HTTP_X_FORWARDED_FOR')
+            );
+            if (!$this->allowLogin($ip ?? 'unknown')) {
                 header('Retry-After: 900');
                 http_response_code(429);
                 return 'Demasiados intentos. Inténtalo de nuevo en unos minutos.';
+            }
+            if ($this->captcha !== null) {
+                $response = $_POST['cf-turnstile-response'] ?? null;
+                try {
+                    $verified = is_string($response)
+                        && $this->captcha->verify($response, TurnstileAdapter::ADMIN_ACTION, $ip);
+                } catch (RuntimeException) {
+                    error_log('contact-module: admin turnstile unavailable');
+                    http_response_code(503);
+                    return 'La verificación de seguridad no está disponible. Inténtalo de nuevo en unos minutos.';
+                }
+                if (!$verified) {
+                    http_response_code(403);
+                    return 'Completa la verificación de seguridad y vuelve a intentarlo.';
+                }
             }
             $username = $_POST['username'] ?? null;
             $password = $_POST['password'] ?? null;
@@ -200,13 +236,8 @@ final class AdminPanel
         return '';
     }
 
-    private function allowLogin(): bool
+    private function allowLogin(string $address): bool
     {
-        $proxy = new TrustedProxyResolver($this->config->list('TRUSTED_PROXIES'));
-        $address = $proxy->resolve(
-            $this->request->value('REMOTE_ADDR'),
-            $this->request->value('HTTP_X_FORWARDED_FOR')
-        ) ?? 'unknown';
         if ($this->config->text('RATE_LIMIT_DRIVER') === 'sqlite') {
             $path = $this->config->path('storage/cache/rate.sqlite');
             if (!is_file($path)) {

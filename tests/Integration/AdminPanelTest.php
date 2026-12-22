@@ -18,17 +18,19 @@ final class AdminPanelTest extends TestCase
 {
     /** @var array<string,string> */
     private array $databaseEnv = [];
+    private bool $stubTurnstile = false;
 
-    /** @return iterable<string,array{string}> */
+    /** @return iterable<string,array{string,bool}> */
     public static function drivers(): iterable
     {
         foreach (['sqlite', 'mysql', 'mariadb'] as $driver) {
-            yield $driver => [$driver];
+            yield $driver => [$driver, false];
         }
+        yield 'sqlite-turnstile' => ['sqlite', true];
     }
 
     #[DataProvider('drivers')]
-    public function testLoginShowsEscapedMessagesAndLogoutRevokesAccess(string $driver): void
+    public function testLoginShowsEscapedMessagesAndLogoutRevokesAccess(string $driver, bool $turnstile): void
     {
         if (!class_exists(Dotenv::class) || !function_exists('proc_open')) {
             self::markTestSkipped('Composer dependencies and proc_open are required.');
@@ -52,7 +54,14 @@ final class AdminPanelTest extends TestCase
         $password = 'synthetic-login-password';
         $hash = password_hash($password, PASSWORD_BCRYPT, ['cost' => 4]);
         $rateKey = bin2hex(random_bytes(32));
-        $env = "APP_ENV=local\nAPP_URL=http://localhost\nTURNSTILE_ENABLED=false\nRATE_LIMIT_KEY=$rateKey\n"
+        $this->stubTurnstile = $turnstile;
+        $siteKey = 'synthetic-site-key';
+        $secret = 'synthetic-secret-key';
+        $captcha = $turnstile
+            ? "TURNSTILE_ENABLED=true\nTURNSTILE_SITE_KEY=$siteKey\nTURNSTILE_SECRET_KEY=$secret\n"
+                . "TURNSTILE_ALLOWED_HOSTNAMES=localhost\n"
+            : "TURNSTILE_ENABLED=false\n";
+        $env = "APP_ENV=local\nAPP_URL=http://localhost\nRATE_LIMIT_KEY=$rateKey\n" . $captcha
             . "DB_DRIVER=$driver\nRATE_LIMIT_DRIVER=$driver\n";
         $admin = "ADMIN_ENABLED=true\nADMIN_USERNAME=operator\nADMIN_PASSWORD_HASH='$hash'\n";
         file_put_contents("$root/.env", $env);
@@ -92,6 +101,28 @@ final class AdminPanelTest extends TestCase
             ]];
             self::assertSame(403, $this->request($root, $post)['status']);
             $post['body']['csrf'] = $this->token($login['body']);
+            $challengeAttempts = 0;
+            if ($turnstile) {
+                self::assertStringContainsString(
+                    'https://challenges.cloudflare.com/turnstile/v0/api.js',
+                    $login['body']
+                );
+                self::assertStringContainsString('data-sitekey="' . $siteKey . '"', $login['body']);
+                self::assertStringContainsString('data-action="admin_login"', $login['body']);
+                self::assertStringNotContainsString($secret, $login['body']);
+                self::assertSame(403, $this->request($root, $post)['status']);
+                $rejections = ['contact' => 403, 'other-host' => 403, 'expired' => 403, 'outage' => 503];
+                foreach ($rejections as $token => $status) {
+                    $post['body']['cf-turnstile-response'] = $token;
+                    $rejected = $this->request($root, $post);
+                    self::assertSame($status, $rejected['status']);
+                    self::assertStringContainsString('data-action="admin_login"', $rejected['body']);
+                }
+                $challengeAttempts = count($rejections) + 1;
+                $post['body']['cf-turnstile-response'] = 'valid';
+            } else {
+                self::assertStringNotContainsString('challenges.cloudflare.com', $login['body']);
+            }
             $post['body']['password'] = 'wrong-password';
             self::assertSame(401, $this->request($root, $post)['status']);
 
@@ -101,6 +132,7 @@ final class AdminPanelTest extends TestCase
             self::assertNotSame($login['session'], $auth['session']);
             $messages = $this->request($root, ['session' => $auth['session']]);
             self::assertSame(200, $messages['status']);
+            self::assertStringNotContainsString('challenges.cloudflare.com', $messages['body']);
             self::assertStringContainsString('utm_campaign=noviembre', $messages['body']);
             self::assertStringContainsString('&lt;img src=x onerror=alert(1)&gt;', $messages['body']);
             self::assertStringNotContainsString('<img src=x', $messages['body']);
@@ -147,7 +179,7 @@ final class AdminPanelTest extends TestCase
             $post['session'] = $afterLogout['session'];
             $post['body']['csrf'] = $this->token($afterLogout['body']);
             $post['body']['password'] = 'wrong-password';
-            for ($attempt = 0; $attempt < 8; $attempt++) {
+            for ($attempt = $challengeAttempts; $attempt < 8; $attempt++) {
                 self::assertSame(401, $this->request($root, $post)['status']);
             }
             self::assertSame(429, $this->request($root, $post)['status']);
@@ -182,7 +214,7 @@ final class AdminPanelTest extends TestCase
         $fixture = dirname(__DIR__) . '/Fixtures/admin-endpoint.php';
         [$code, $output] = $this->command(
             [PHP_BINARY, $fixture, $root],
-            json_encode($scenario, JSON_THROW_ON_ERROR),
+            json_encode($scenario + ['stubTurnstile' => $this->stubTurnstile], JSON_THROW_ON_ERROR),
             $this->databaseEnv ?: null
         );
         self::assertSame(0, $code, $output);

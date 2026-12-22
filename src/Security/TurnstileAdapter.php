@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace ContactModule\Security;
 
+use ContactModule\Config\Config;
 use ContactModule\Contracts\CaptchaInterface;
 use ContactModule\Support\HttpClient;
 use RuntimeException;
 
 final class TurnstileAdapter implements CaptchaInterface
 {
+    public const ADMIN_ACTION = 'admin_login';
+
     /** @param list<string> $hostnames */
     public function __construct(
         private HttpClient $http,
@@ -17,6 +20,16 @@ final class TurnstileAdapter implements CaptchaInterface
         private array $hostnames,
         private int $timeout,
     ) {
+    }
+
+    public static function fromConfig(Config $config, HttpClient $http): ?self
+    {
+        return $config->flag('TURNSTILE_ENABLED') ? new self(
+            $http,
+            $config->text('TURNSTILE_SECRET_KEY'),
+            $config->list('TURNSTILE_ALLOWED_HOSTNAMES'),
+            $config->integer('TURNSTILE_TIMEOUT')
+        ) : null;
     }
 
     public function verify(string $token, string $action, ?string $ip): bool
